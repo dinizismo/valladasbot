@@ -13,11 +13,29 @@ API_HASH = os.environ["API_HASH"]
 BOT_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELETHON_SESSION = os.environ["TELETHON_SESSION"]
 
+# Todos os produtos sem limite máximo de preço.
+
 ALERTAS = [
-    ("Ryzen 5 5600", r"(ryzen|r5).*\b5600\b|\b5600\b.*ryzen", 850),
-    ("Ryzen 5 5500", r"(ryzen|r5).*\b5500\b|\b5500\b.*ryzen", 600),
-    ("RTX 5060", r"\b5060\b(?!\s*ti)", 3300),
-    ("Fonte 650W", r"fonte.*\b650\s*w", 330),
+    # PROCESSADORES RYZEN 5 5500 E 5600
+    ("Ryzen 5 5600", r"\b5600\s*(?:g|gt|ge|x|xt|t|f)?\b", None),
+    ("Ryzen 5 5500", r"\b5500\s*(?:g|gt|ge|x|xt|t|f)?\b", None),
+
+    # PLACAS DE VÍDEO NVIDIA
+    ("RTX 5050", r"\b5050\b", None),
+    ("RTX 5060 Ti", r"\b5060\s*ti\b", None),
+    ("RTX 5060", r"\b5060\b(?!\s*ti)", None),
+    ("RTX 4060 Ti", r"\b4060\s*ti\b", None),
+    ("RTX 4060", r"\b4060\b(?!\s*ti)", None),
+
+    # PLACAS DE VÍDEO AMD
+    ("RX 7600 XT", r"\b7600\s*xt\b", None),
+    ("RX 9060 XT", r"\b9060\s*xt\b", None),
+    ("RX 6750 XT", r"\b6750\s*xt\b", None),
+    ("RX 7700 XT", r"\b7700\s*xt\b", None),
+
+    # OUTROS COMPONENTES
+    ("Fonte 650W", r"fonte.*\b650\s*w", None),
+    ("Memória RAM DDR4", r"\bddr4\b", None),
 ]
 
 IGNORAR = r"notebook|laptop|pc gamer|computador"
@@ -34,6 +52,7 @@ def pegar_preco(texto):
             valor = float(
                 bruto.rstrip(".").replace(".", "").replace(",", ".")
             )
+
             if valor >= 150:
                 return valor
 
@@ -52,7 +71,9 @@ def avaliar(texto):
         return None
 
     for nome, padrao, maximo in ALERTAS:
-        if re.search(padrao, plano) and preco <= maximo:
+        if re.search(padrao, plano) and (
+            maximo is None or preco <= maximo
+        ):
             return nome, preco
 
     return None
@@ -85,7 +106,9 @@ async def main():
 
     eu = (await client.get_me()).id
 
-    await asyncio.to_thread(avisar, eu, "ValladasBot ligado!")
+    await asyncio.to_thread(
+        avisar, eu, "ValladasBot ligado!"
+    )
 
     @client.on(events.NewMessage(
         func=lambda e: e.is_group or e.is_channel
