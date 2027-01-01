@@ -7,6 +7,7 @@ import urllib.request
 import sqlite3
 import statistics
 import time
+import traceback
 
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
@@ -40,20 +41,24 @@ MINIMO_AMOSTRAS = 5
 # ==========================================
 
 ALERTAS = [
+    # PROCESSADORES
     ("Ryzen 5 5600", r"\b5600\s*(?:g|gt|ge|x|xt|t|f)?\b", None),
     ("Ryzen 5 5500", r"\b5500\s*(?:g|gt|ge|x|xt|t|f)?\b", None),
 
+    # NVIDIA
     ("RTX 5050", r"\b5050\b", None),
     ("RTX 5060 Ti", r"\b5060\s*ti\b", None),
     ("RTX 5060", r"\b5060\b(?!\s*ti)", None),
     ("RTX 4060 Ti", r"\b4060\s*ti\b", None),
     ("RTX 4060", r"\b4060\b(?!\s*ti)", None),
 
+    # AMD
     ("RX 7600 XT", r"\b7600\s*xt\b", None),
     ("RX 9060 XT", r"\b9060\s*xt\b", None),
     ("RX 6750 XT", r"\b6750\s*xt\b", None),
     ("RX 7700 XT", r"\b7700\s*xt\b", None),
 
+    # OUTROS COMPONENTES
     ("Fonte 650W", r"fonte.*\b650\s*w", None),
     ("Memória RAM DDR4", r"\bddr4\b", None),
 ]
@@ -70,11 +75,16 @@ async def testar_radar():
     print("Conectando ao Radar de Hardware...")
 
     try:
+
         async with streamable_http_client(
-            RADAR_MCP_URL
+            RADAR_MCP_URL,
+            timeout=30
         ) as (read, write, _):
 
-            async with ClientSession(read, write) as session:
+            async with ClientSession(
+                read,
+                write
+            ) as session:
 
                 await session.initialize()
 
@@ -84,6 +94,7 @@ async def testar_radar():
                 print("Ferramentas disponíveis:\n")
 
                 for ferramenta in resultado.tools:
+
                     print("Nome:", ferramenta.name)
                     print("Descrição:", ferramenta.description)
                     print("--------------------------")
@@ -97,9 +108,10 @@ async def testar_radar():
 
     except Exception as erro:
 
-        print("\nERRO AO CONECTAR AO RADAR:")
-        print(str(erro))
-        print("O ValladasBot continuará funcionando.")
+        print("\nERRO DETALHADO DO RADAR:")
+        traceback.print_exception(erro)
+
+        print("\nO ValladasBot continuará funcionando.")
 
         return []
 
