@@ -347,3 +347,29 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+  
+# TESTE DE CONEXÃO COM O RADAR MCP
+
+async def testar_radar():
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    url = "https://radardehardware.com.br/mcp"
+
+    print("Conectando ao Radar...")
+
+    async with streamable_http_client(url) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+
+            resultado = await session.list_tools()
+
+            print("\nFERRAMENTAS DO RADAR:")
+
+            for ferramenta in resultado.tools:
+                print(ferramenta.name)
+                print(ferramenta.description)
+
+    print("Teste concluído!")
+
