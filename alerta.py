@@ -8,6 +8,7 @@ import sqlite3
 import statistics
 import time
 import traceback
+import json
 
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
@@ -24,9 +25,7 @@ API_HASH = os.environ["API_HASH"]
 BOT_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELETHON_SESSION = os.environ["TELETHON_SESSION"]
 
-DB_PATH = os.environ.get(
-    "DB_PATH", "valladas_precos.db"
-)
+DB_PATH = os.environ.get("DB_PATH", "valladas_precos.db")
 
 RADAR_MCP_URL = os.environ.get(
     "RADAR_MCP_URL",
@@ -41,38 +40,143 @@ MINIMO_AMOSTRAS = 5
 # ==========================================
 
 ALERTAS = [
-    # PROCESSADORES
     ("Ryzen 5 5600", r"\b5600\s*(?:g|gt|ge|x|xt|t|f)?\b", None),
     ("Ryzen 5 5500", r"\b5500\s*(?:g|gt|ge|x|xt|t|f)?\b", None),
 
-    # NVIDIA
     ("RTX 5050", r"\b5050\b", None),
     ("RTX 5060 Ti", r"\b5060\s*ti\b", None),
     ("RTX 5060", r"\b5060\b(?!\s*ti)", None),
     ("RTX 4060 Ti", r"\b4060\s*ti\b", None),
     ("RTX 4060", r"\b4060\b(?!\s*ti)", None),
 
-    # AMD
     ("RX 7600 XT", r"\b7600\s*xt\b", None),
     ("RX 9060 XT", r"\b9060\s*xt\b", None),
     ("RX 6750 XT", r"\b6750\s*xt\b", None),
     ("RX 7700 XT", r"\b7700\s*xt\b", None),
 
-    # OUTROS COMPONENTES
     ("Fonte 650W", r"fonte.*\b650\s*w", None),
     ("Memória RAM DDR4", r"\bddr4\b", None),
 ]
 
 IGNORAR = r"notebook|laptop|pc gamer|computador"
 
-
 # ==========================================
-# CONEXÃO COM RADAR MCP
+# RADAR DE HARDWARE
 # ==========================================
 
-async def testar_radar():
+def identificar_radar(nome, texto):
 
-    print("Conectando ao Radar de Hardware...")
+    if "Ryzen" in nome:
+        variante = re.search(
+            r"5600\s*(g|gt|ge|x|xt)?|5500\s*(g|gt|ge|x|xt)?",
+            texto,
+            re.IGNORECASE
+        )
+
+        modelo = re.sub(r"\s+", "", variante.group()).lower() if variante else nome.lower()
+
+        return (
+            "detalhe_do_processador",
+            "ryzen-5-" + modelo.replace("ryzen", "").replace("5", "", 1)
+            if False else "ryzen-5-" + re.sub(r"^ryzen\s*5\s*", "", nome, flags=re.I).lower().replace(" ", "")
+        )
+
+    if nome.startswith(("RTX", "RX")):
+
+        slug = nome.lower().replace(" ", "-")
+
+        return "detalhe_do_chip_de_video", slug
+
+    if "Memória" in nome:
+        return "buscar_memoria_ram", None
+
+    return None, None
+
+
+def montar_argumentos(ferramenta, produto, slug, texto):
+
+    schema = getattr(ferramenta, "inputSchema", {}) or {}
+
+    propriedades = schema.get("properties", {})
+    obrigatorios = schema.get("required", [])
+
+    argumentos = {}
+
+    for campo, definicao in propriedades.items():
+
+        chave = campo.lower()
+        descricao = str(definicao.get("description", "")).lower()
+
+        if "slug" in chave:
+            argumentos[campo] = slug
+
+        elif any(x in chave for x in ("query", "busca", "termo", "texto")):
+            if "Memória" in produto:
+                argumentos[campo] = "DDR4 8GB 3200MHz desktop"
+            else:
+                argumentos[campo] = produto
+
+        elif "capacidade" in chave:
+            argumentos[campo] = 8
+
+        elif "velocidade" in chave or "frequencia" in chave:
+            argumentos[campo] = 3200
+
+        elif "formato" in chave:
+            argumentos[campo] = "desktop"
+
+        elif "marca" in chave:
+            argumentos[campo] = None
+
+        elif "preco" in chave and "max" in chave:
+            argumentos[campo] = None
+
+        elif "ddr" in chave or "tipo_memoria" in chave:
+            argumentos[campo] = "DDR4"
+
+        elif "limite" in chave or "limit" in chave:
+            argumentos[campo] = 10
+
+        elif campo in obrigatorios:
+            if "memoria" in descricao:
+                argumentos[campo] = "DDR4 8GB 3200MHz desktop"
+            else:
+                argumentos[campo] = slug or produto
+
+    return {
+        chave: valor
+        for chave, valor in argumentos.items()
+        if valor is not None
+    }
+
+
+def extrair_resposta(resultado):
+
+    partes = []
+
+    estruturado = getattr(resultado, "structuredContent", None)
+
+    if estruturado:
+        partes.append(
+            json.dumps(estruturado, ensure_ascii=False, default=str)
+        )
+
+    for item in getattr(resultado, "content", []):
+
+        if hasattr(item, "text"):
+            partes.append(item.text)
+
+    return "\n".join(partes) or str(resultado)
+
+
+async def consultar_radar(nome, texto):
+
+    ferramenta_nome, slug = identificar_radar(nome, texto)
+
+    if not ferramenta_nome:
+        return None
+
+    print("Consultando Radar:", nome)
 
     try:
 
@@ -81,39 +185,57 @@ async def testar_radar():
             timeout=30
         ) as (read, write, _):
 
-            async with ClientSession(
-                read,
-                write
-            ) as session:
+            async with ClientSession(read, write) as session:
 
                 await session.initialize()
 
-                resultado = await session.list_tools()
+                ferramentas = await session.list_tools()
 
-                print("\nRADAR CONECTADO!")
-                print("Ferramentas disponíveis:\n")
-
-                for ferramenta in resultado.tools:
-
-                    print("Nome:", ferramenta.name)
-                    print("Descrição:", ferramenta.description)
-                    print("--------------------------")
-
-                print(
-                    "Total de ferramentas:",
-                    len(resultado.tools)
+                ferramenta = next(
+                    (
+                        item for item in ferramentas.tools
+                        if item.name == ferramenta_nome
+                    ),
+                    None
                 )
 
-                return resultado.tools
+                if not ferramenta:
+
+                    print("Ferramenta não encontrada:", ferramenta_nome)
+
+                    return None
+
+                argumentos = montar_argumentos(
+                    ferramenta,
+                    nome,
+                    slug,
+                    texto
+                )
+
+                print("Ferramenta:", ferramenta_nome)
+                print("Argumentos:", argumentos)
+
+                resultado = await session.call_tool(
+                    ferramenta_nome,
+                    arguments=argumentos
+                )
+
+                if getattr(resultado, "isError", False):
+                    print("Erro retornado pelo Radar:", extrair_resposta(resultado))
+                    return None
+
+                resposta = extrair_resposta(resultado)
+
+                print("Radar consultado com sucesso!")
+
+                return resposta
 
     except Exception as erro:
 
-        print("\nERRO DETALHADO DO RADAR:")
+        print("ERRO AO CONSULTAR RADAR:")
         traceback.print_exception(erro)
 
-        print("\nO ValladasBot continuará funcionando.")
-
-        return []
+        return None
 
 
 # ==========================================
@@ -148,16 +270,6 @@ def analisar_historico(produto, preco):
 
     with sqlite3.connect(DB_PATH) as banco:
 
-        resultados = banco.execute("""
-            SELECT preco
-            FROM precos
-            WHERE produto = ?
-            AND data >= ?
-            ORDER BY data DESC
-        """, (produto, limite)).fetchall()
-
-        precos = [item[0] for item in resultados]
-
         repetido = banco.execute("""
             SELECT id
             FROM precos
@@ -171,15 +283,25 @@ def analisar_historico(produto, preco):
             agora - 43200
         )).fetchone()
 
+        if repetido:
+            return None
+
+        resultados = banco.execute("""
+            SELECT preco
+            FROM precos
+            WHERE produto = ?
+            AND data >= ?
+        """, (produto, limite)).fetchall()
+
+        precos = [item[0] for item in resultados]
+
         if len(precos) >= MINIMO_AMOSTRAS:
 
-            media = statistics.mean(precos)
             mediana = statistics.median(precos)
+            media = statistics.mean(precos)
             menor = min(precos)
 
-            diferenca = (
-                (mediana - preco) / mediana
-            ) * 100
+            diferenca = ((mediana - preco) / mediana) * 100
 
             if preco <= mediana * 0.85:
                 classificacao = "EXCELENTE OFERTA"
@@ -209,17 +331,94 @@ def analisar_historico(produto, preco):
                 "amostras": len(precos)
             }
 
-        if not repetido:
-
-            banco.execute("""
-                INSERT INTO precos
-                (produto, preco, data)
-                VALUES (?, ?, ?)
-            """, (produto, preco, agora))
+        banco.execute("""
+            INSERT INTO precos
+            (produto, preco, data)
+            VALUES (?, ?, ?)
+        """, (produto, preco, agora))
 
         banco.commit()
 
         return resultado
+
+
+# ==========================================
+# COMPARAÇÃO COM O RADAR
+# ==========================================
+
+def extrair_media_radar(texto):
+
+    if not texto:
+        return None
+
+    padroes = [
+        r"m[eé]dia.{0,50}?R\$\s*([\d.]+,\d{2})",
+        r"m[eé]dia.{0,50}?R\$\s*([\d.]+)",
+    ]
+
+    for padrao in padroes:
+
+        resultado = re.search(
+            padrao,
+            texto,
+            re.IGNORECASE | re.DOTALL
+        )
+
+        if resultado:
+
+            try:
+                return float(
+                    resultado.group(1)
+                    .replace(".", "")
+                    .replace(",", ".")
+                )
+            except ValueError:
+                pass
+
+    return None
+
+
+def comparar_radar(preco, resposta):
+
+    if not resposta:
+        return (
+            "⚠️ Radar indisponível nesta consulta.\n"
+            "Não foi possível confirmar o preço atual do mercado."
+        )
+
+    media = extrair_media_radar(resposta)
+
+    if media:
+
+        diferenca = ((media - preco) / media) * 100
+
+        if preco <= media * 0.85:
+            classificacao = "EXCELENTE OFERTA"
+
+        elif preco <= media * 0.93:
+            classificacao = "BOA OFERTA"
+
+        elif preco <= media * 1.07:
+            classificacao = "PREÇO NA MÉDIA"
+
+        else:
+            classificacao = "PREÇO ACIMA DA MÉDIA"
+
+        return (
+            f"🌐 RADAR DE HARDWARE\n"
+            f"Classificação: {classificacao}\n"
+            f"Média de mercado: R$ {media:.2f}\n"
+            f"Anúncio: R$ {preco:.2f}\n"
+            f"Diferença: {abs(diferenca):.1f}% "
+            f"{'abaixo' if diferenca >= 0 else 'acima'} da média."
+        )
+
+    return (
+        "🌐 RADAR DE HARDWARE\n"
+        "Consulta realizada, mas não foi possível "
+        "identificar automaticamente a média de mercado.\n\n"
+        f"Resultado da consulta:\n{resposta[:1800]}"
+    )
 
 
 # ==========================================
@@ -273,41 +472,31 @@ def avaliar(texto):
 
 
 # ==========================================
-# FORMATAÇÃO DA ANÁLISE
+# FORMATAÇÃO DO HISTÓRICO
 # ==========================================
 
 def formatar_analise(resultado):
+
+    if not resultado:
+        return ""
 
     classificacao = resultado["classificacao"]
 
     if classificacao == "COLETANDO HISTÓRICO":
 
         return (
-            f"📊 Análise: {classificacao}\n"
+            f"📊 Histórico: {classificacao}\n"
             f"Amostras anteriores: "
             f"{resultado['amostras']}/{MINIMO_AMOSTRAS}\n"
             "O bot ainda está aprendendo os preços."
         )
 
-    mediana = resultado["mediana"]
-    media = resultado["media"]
-    menor = resultado["menor"]
-    diferenca = resultado["diferenca"]
-
-    if diferenca >= 0:
-        comparacao = f"{diferenca:.1f}% abaixo da mediana"
-    else:
-        comparacao = f"{abs(diferenca):.1f}% acima da mediana"
-
     return (
-        f"📊 Análise: {classificacao}\n"
-        f"Mediana observada: R$ {mediana:.2f}\n"
-        f"Média observada: R$ {media:.2f}\n"
-        f"Menor preço observado: R$ {menor:.2f}\n"
-        f"Comparação: {comparacao}\n"
-        f"Amostras: {resultado['amostras']}\n\n"
-        "⚠️ Comparação baseada nos anúncios "
-        "monitorados pelo ValladasBot."
+        f"📊 Histórico local: {classificacao}\n"
+        f"Mediana: R$ {resultado['mediana']:.2f}\n"
+        f"Média: R$ {resultado['media']:.2f}\n"
+        f"Menor preço: R$ {resultado['menor']:.2f}\n"
+        f"Amostras: {resultado['amostras']}"
     )
 
 
@@ -348,10 +537,7 @@ async def main():
     await client.connect()
 
     if not await client.is_user_authorized():
-
-        raise RuntimeError(
-            "Sessão do Telegram inválida."
-        )
+        raise RuntimeError("Sessão do Telegram inválida.")
 
     eu = (await client.get_me()).id
 
@@ -359,7 +545,8 @@ async def main():
         avisar,
         eu,
         "🟢 ValladasBot ligado!\n"
-        "Monitoramento e análise de preços ativados."
+        "Monitoramento de anúncios ativado.\n"
+        "Radar de Hardware integrado."
     )
 
     @client.on(events.NewMessage(
@@ -368,45 +555,69 @@ async def main():
 
     async def nova(event):
 
-        achado = avaliar(event.raw_text or "")
+        texto = event.raw_text or ""
 
-        if achado:
+        achado = avaliar(texto)
 
-            nome, preco = achado
+        if not achado:
+            return
 
-            try:
+        nome, preco = achado
 
-                resultado = await asyncio.to_thread(
-                    analisar_historico,
-                    nome,
-                    preco
-                )
+        try:
 
-                chat = await event.get_chat()
+            resultado = await asyncio.to_thread(
+                analisar_historico,
+                nome,
+                preco
+            )
 
-                mensagem = (
-                    f"🔥 {nome}\n"
-                    f"💰 Preço: R$ {preco:.2f}\n\n"
-                    f"{formatar_analise(resultado)}\n\n"
-                    f"📢 Grupo: {chat.title}\n\n"
-                    f"{event.raw_text}"
-                )
+            if resultado is None:
+                print("Anúncio repetido ignorado:", nome, preco)
+                return
 
-                await asyncio.to_thread(
-                    avisar,
-                    eu,
-                    mensagem
-                )
+            print("Anúncio encontrado:", nome, preco)
 
-            except Exception as erro:
+            resposta_radar = await consultar_radar(
+                nome,
+                texto
+            )
 
-                print(
-                    "Falha ao processar anúncio:",
-                    erro
-                )
+            analise_radar = comparar_radar(
+                preco,
+                resposta_radar
+            )
+
+            analise_local = formatar_analise(resultado)
+
+            chat = await event.get_chat()
+
+            mensagem = (
+                f"🔥 {nome}\n"
+                f"💰 Preço anunciado: R$ {preco:.2f}\n\n"
+                f"{analise_radar}\n\n"
+                f"{analise_local}\n\n"
+                f"📢 Grupo: {chat.title}\n\n"
+                f"🔗 ANÚNCIO ORIGINAL:\n"
+                f"{texto[:1300]}"
+            )
+
+            await asyncio.to_thread(
+                avisar,
+                eu,
+                mensagem
+            )
+
+            print("Notificação enviada:", nome)
+
+        except Exception as erro:
+
+            print("Falha ao processar anúncio:")
+            traceback.print_exception(erro)
 
     print("ValladasBot iniciado!")
     print("Monitorando grupos...")
+    print("Radar de Hardware integrado!")
     print("Análise histórica ativada!")
     print("Banco de preços:", DB_PATH)
 
@@ -418,8 +629,6 @@ async def main():
 # ==========================================
 
 async def iniciar():
-
-    await testar_radar()
 
     await main()
 
