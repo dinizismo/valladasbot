@@ -11,6 +11,9 @@ import time
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
 # ==========================================
 # CONFIGURAÇÕES
 # ==========================================
@@ -24,6 +27,11 @@ DB_PATH = os.environ.get(
     "DB_PATH", "valladas_precos.db"
 )
 
+RADAR_MCP_URL = os.environ.get(
+    "RADAR_MCP_URL",
+    "https://radardehardware.com.br/mcp"
+)
+
 HISTORICO_DIAS = 30
 MINIMO_AMOSTRAS = 5
 
@@ -32,24 +40,20 @@ MINIMO_AMOSTRAS = 5
 # ==========================================
 
 ALERTAS = [
-    # PROCESSADORES
     ("Ryzen 5 5600", r"\b5600\s*(?:g|gt|ge|x|xt|t|f)?\b", None),
     ("Ryzen 5 5500", r"\b5500\s*(?:g|gt|ge|x|xt|t|f)?\b", None),
 
-    # NVIDIA
     ("RTX 5050", r"\b5050\b", None),
     ("RTX 5060 Ti", r"\b5060\s*ti\b", None),
     ("RTX 5060", r"\b5060\b(?!\s*ti)", None),
     ("RTX 4060 Ti", r"\b4060\s*ti\b", None),
     ("RTX 4060", r"\b4060\b(?!\s*ti)", None),
 
-    # AMD
     ("RX 7600 XT", r"\b7600\s*xt\b", None),
     ("RX 9060 XT", r"\b9060\s*xt\b", None),
     ("RX 6750 XT", r"\b6750\s*xt\b", None),
     ("RX 7700 XT", r"\b7700\s*xt\b", None),
 
-    # OUTROS COMPONENTES
     ("Fonte 650W", r"fonte.*\b650\s*w", None),
     ("Memória RAM DDR4", r"\bddr4\b", None),
 ]
@@ -58,11 +62,56 @@ IGNORAR = r"notebook|laptop|pc gamer|computador"
 
 
 # ==========================================
+# CONEXÃO COM RADAR MCP
+# ==========================================
+
+async def testar_radar():
+
+    print("Conectando ao Radar de Hardware...")
+
+    try:
+        async with streamable_http_client(
+            RADAR_MCP_URL
+        ) as (read, write, _):
+
+            async with ClientSession(read, write) as session:
+
+                await session.initialize()
+
+                resultado = await session.list_tools()
+
+                print("\nRADAR CONECTADO!")
+                print("Ferramentas disponíveis:\n")
+
+                for ferramenta in resultado.tools:
+                    print("Nome:", ferramenta.name)
+                    print("Descrição:", ferramenta.description)
+                    print("--------------------------")
+
+                print(
+                    "Total de ferramentas:",
+                    len(resultado.tools)
+                )
+
+                return resultado.tools
+
+    except Exception as erro:
+
+        print("\nERRO AO CONECTAR AO RADAR:")
+        print(str(erro))
+        print("O ValladasBot continuará funcionando.")
+
+        return []
+
+
+# ==========================================
 # BANCO DE DADOS
 # ==========================================
 
 def iniciar_banco():
+
     with sqlite3.connect(DB_PATH) as banco:
+
         banco.execute("""
             CREATE TABLE IF NOT EXISTS precos (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,12 +130,12 @@ def iniciar_banco():
 
 
 def analisar_historico(produto, preco):
+
     agora = time.time()
     limite = agora - (HISTORICO_DIAS * 86400)
 
     with sqlite3.connect(DB_PATH) as banco:
 
-        # Busca preços anteriores dos últimos 30 dias.
         resultados = banco.execute("""
             SELECT preco
             FROM precos
@@ -97,8 +146,6 @@ def analisar_historico(produto, preco):
 
         precos = [item[0] for item in resultados]
 
-        # Evita registrar o mesmo preço repetidamente
-        # em um intervalo de 12 horas.
         repetido = banco.execute("""
             SELECT id
             FROM precos
@@ -144,13 +191,14 @@ def analisar_historico(produto, preco):
             }
 
         else:
+
             resultado = {
                 "classificacao": "COLETANDO HISTÓRICO",
                 "amostras": len(precos)
             }
 
-        # Registra o preço atual depois da análise.
         if not repetido:
+
             banco.execute("""
                 INSERT INTO precos
                 (produto, preco, data)
@@ -167,12 +215,14 @@ def analisar_historico(produto, preco):
 # ==========================================
 
 def pegar_preco(texto):
+
     valor_rs = r"R\$\s*(\d[\d.]*(?:,\d{1,2})?)"
 
     for padrao in (
         r"(?i:\bpor\b|pre[çc]o)\W{0,12}" + valor_rs,
         valor_rs
     ):
+
         for bruto in re.findall(padrao, texto):
 
             valor = float(
@@ -188,6 +238,7 @@ def pegar_preco(texto):
 
 
 def avaliar(texto):
+
     plano = " ".join(texto.lower().split())
 
     if re.search(IGNORAR, plano):
@@ -203,6 +254,7 @@ def avaliar(texto):
         if re.search(padrao, plano) and (
             maximo is None or preco <= maximo
         ):
+
             return nome, preco
 
     return None
@@ -217,6 +269,7 @@ def formatar_analise(resultado):
     classificacao = resultado["classificacao"]
 
     if classificacao == "COLETANDO HISTÓRICO":
+
         return (
             f"📊 Análise: {classificacao}\n"
             f"Amostras anteriores: "
@@ -240,8 +293,7 @@ def formatar_analise(resultado):
         f"Média observada: R$ {media:.2f}\n"
         f"Menor preço observado: R$ {menor:.2f}\n"
         f"Comparação: {comparacao}\n"
-        f"Amostras: {resultado['amostras']}\n"
-        "\n"
+        f"Amostras: {resultado['amostras']}\n\n"
         "⚠️ Comparação baseada nos anúncios "
         "monitorados pelo ValladasBot."
     )
@@ -263,6 +315,7 @@ def avisar(chat_id, mensagem):
         dados,
         timeout=20
     ) as resposta:
+
         resposta.read()
 
 
@@ -283,6 +336,7 @@ async def main():
     await client.connect()
 
     if not await client.is_user_authorized():
+
         raise RuntimeError(
             "Sessão do Telegram inválida."
         )
@@ -309,6 +363,7 @@ async def main():
             nome, preco = achado
 
             try:
+
                 resultado = await asyncio.to_thread(
                     analisar_historico,
                     nome,
@@ -332,6 +387,7 @@ async def main():
                 )
 
             except Exception as erro:
+
                 print(
                     "Falha ao processar anúncio:",
                     erro
@@ -345,31 +401,17 @@ async def main():
     await client.run_until_disconnected()
 
 
+# ==========================================
+# EXECUÇÃO
+# ==========================================
+
+async def iniciar():
+
+    await testar_radar()
+
+    await main()
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
 
-  
-# TESTE DE CONEXÃO COM O RADAR MCP
-
-async def testar_radar():
-    from mcp import ClientSession
-    from mcp.client.streamable_http import streamable_http_client
-
-    url = "https://radardehardware.com.br/mcp"
-
-    print("Conectando ao Radar...")
-
-    async with streamable_http_client(url) as (read, write, _):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-
-            resultado = await session.list_tools()
-
-            print("\nFERRAMENTAS DO RADAR:")
-
-            for ferramenta in resultado.tools:
-                print(ferramenta.name)
-                print(ferramenta.description)
-
-    print("Teste concluído!")
-
+    asyncio.run(iniciar())
